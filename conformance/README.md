@@ -64,8 +64,8 @@ message exists (upstream design), and the manager never lists before prompting.
 
 ## CI
 
-- This repo: the `docker` job runs the kit against the live gateway stack
-  (wiring mode) as a matrix over every verified corridor —
+- This repo (GitHub mirror): the `docker` job runs the kit against the live
+  gateway stack (wiring mode) as a matrix over every verified corridor —
   `DSH_VERSION ∈ {0.2.0-rc.2, 0.2.1-rc.5, 0.2.2-rc.5}`. Each row bakes its
   `DSH_VERSION` into the node image (`docker/Dockerfile`) from the committed
   `docker/profile-lock/<DSH_VERSION>.package-lock.json`, boots the compose
@@ -73,6 +73,35 @@ message exists (upstream design), and the manager never lists before prompting.
   lines. The 0.2.0 row keeps the existing default path intact.
 - pi-api-facade: its `demos-stack` job clones this repo (pinned by commit) and
   runs the kit against the Pi facade with `RUN_PROMPT=1` (fake engine — free).
+
+### Gitea CI (`.gitea/workflows/ci.yml`) — the PR gate on gitea.ohdsh.com
+
+The `conformance` job runs the same pinned gate as a `matrix.dsh` over
+`{0.2.0-rc.2, 0.2.1-rc.5, 0.2.2-rc.5}` (0.2.0 = default-corridor regression
+guard; 0.2.1/0.2.2 = the two pinned corridors each run once). Each row: generate
+`.env` with that `DSH_VERSION` → `docker compose build` (bakes the version and
+installs from the committed profile lock) → `docker compose up -d --wait` → stack
+smoke → conformance kit → tear down.
+
+**Known limitation — the `dev` Gitea runner has no Docker daemon.** The runner is
+a bare container (it must `apt-get install git` just to clone), so the conformance
+gate cannot boot the compose stack in CI. The job therefore does a **loud** skip —
+it emits a workflow annotation and a banner with the exact local command — it never
+silently passes without running the kit. Until the runner gains a Docker daemon,
+run the pinned gate locally before merging:
+
+```bash
+DSH_VERSION=0.2.2-rc.5 bash docker/gen-env.sh   # and 0.2.1-rc.5; 0.2.0-rc.2 for the regression row
+docker compose build
+docker compose up -d --wait --timeout 420
+node docker/smoke.mjs
+node conformance/conformance.mjs
+docker compose down -v --remove-orphans
+```
+
+(`smoke.mjs` / `conformance.mjs` default their base URL and API key from the
+`.env` that `gen-env.sh` writes — `HTTP_PORT` and a generated `GW_KEY` — so no
+model key is required: wiring mode covers health/auth/whitelist/envelopes/mux.)
 
 A red kit in either repo means the two facades have drifted apart on the frozen
 contract. Fix the drift, not the kit — unless the contract itself moved, which

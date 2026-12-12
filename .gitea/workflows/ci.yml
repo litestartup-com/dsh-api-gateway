@@ -26,3 +26,73 @@ jobs:
           fi
           if [ -f go.mod ]; then go build ./...; fi
           echo "ci ok"
+
+  # Pinned cross-version conformance gate. The conformance kit asserts the frozen
+  # apiproxy contract against a LIVE standalone stack, so it needs Docker to build
+  # and boot the node image (docker/Dockerfile bakes DSH_VERSION and installs the
+  # profile from the committed docker/profile-lock/<version>.package-lock.json —
+  # that pin is what makes each corridor reproducible).
+  #
+  # The 'dev' Gitea runner is a bare container: it may not expose a usable Docker
+  # daemon. When Docker is absent this job does NOT silently skip — it prints a
+  # loud banner + a workflow annotation with the exact copyable local command, and
+  # the limitation is documented in conformance/README.md. When Docker is present
+  # it runs the real gate (smoke + conformance) once per corridor.
+  conformance:
+    runs-on: dev
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.2.0-rc.2 = default-corridor regression guard; 0.2.1/0.2.2 = the two
+        # pinned corridors this gate must each run once (card dsh022-conformance-ci-2).
+        dsh: ["0.2.0-rc.2", "0.2.1-rc.5", "0.2.2-rc.5"]
+    steps:
+      - name: checkout
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq git >/dev/null
+          git clone --depth 1 "https://x-access-token:${{ github.token }}@gitea.ohdsh.com/dev/dsh-api-facade.git" .
+      - name: Conformance gate (DSH ${{ matrix.dsh }}, pinned)
+        id: gate
+        run: |
+          set -euo pipefail
+          HAVE_DOCKER=0
+          if command -v docker >/dev/null 2>&1 && timeout 15 docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+            HAVE_DOCKER=1
+          fi
+
+          if [ "$HAVE_DOCKER" = 0 ]; then
+            # LOUD skip, never silent: surface the limitation and the exact local
+            # command in both a human-readable banner and a workflow annotation.
+            printf '::warning title=conformance-not-run::DSH %s conformance NOT run in CI — the dev Gitea runner has no usable Docker. Limitation documented in conformance/README.md; run locally with the command logged in this job.\n' '${{ matrix.dsh }}'
+            echo
+            echo "================================================================"
+            echo " CONFORMANCE NOT RUN (dev runner has no Docker) — DSH ${{ matrix.dsh }}"
+            echo " This is a LOUD skip, not a silent one. The pinned conformance"
+            echo " gate cannot boot the standalone stack here. Limitation + local"
+            echo " command are documented in conformance/README.md."
+            echo " Copyable local command:"
+            echo "   DSH_VERSION=${{ matrix.dsh }} bash docker/gen-env.sh"
+            echo "   docker compose build"
+            echo "   docker compose up -d --wait --timeout 420"
+            echo "   node docker/smoke.mjs"
+            echo "   node conformance/conformance.mjs"
+            echo "   docker compose down -v --remove-orphans"
+            echo "================================================================"
+            echo
+            exit 0
+          fi
+
+          DSH_VERSION=${{ matrix.dsh }} bash docker/gen-env.sh
+          docker compose build
+          docker compose up -d --wait --timeout 420
+          node docker/smoke.mjs
+          mkdir -p workspaces/conformance
+          node conformance/conformance.mjs
+      - name: Tear down
+        if: always()
+        run: |
+          if command -v docker >/dev/null 2>&1 && timeout 15 docker info >/dev/null 2>&1 && [ -f .env ]; then
+            docker compose down -v --remove-orphans || true
+          fi
