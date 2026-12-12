@@ -47,14 +47,21 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # The conformance kit must pass on every verified DSH corridor. The build
+    # bakes DSH_VERSION into the node image (docker/Dockerfile) and tags it
+    # accordingly (docker-compose.yml), so one matrix row = one corridor.
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ["0.2.0-rc.2", "0.2.1-rc.5", "0.2.2-rc.5"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - name: Generate .env
-        run: bash docker/gen-env.sh
-      - name: Build the stack
+      - name: Generate .env (DSH ${{ matrix.dsh }})
+        run: DSH_VERSION=${{ matrix.dsh }} bash docker/gen-env.sh
+      - name: Build the stack (DSH ${{ matrix.dsh }})
         run: docker compose build
       - name: Boot the stack (waits for the gateway healthcheck)
         run: docker compose up -d --wait --timeout 420
@@ -70,10 +77,12 @@ jobs:
       # stack and check the BFF wiring — pages, health, seeded tree. Model turns are
       # not exercised in CI (no key); the live-host verification covers those.
       - name: Boot the web demos (compose overlay)
+        if: matrix.dsh == '0.2.0-rc.2'
         run: |
           mkdir -p workspaces/kb workspaces/cs
           docker compose -f docker-compose.yml -f examples/demos/compose.demos.yml up -d --build
       - name: Demo smoke (BFF wiring)
+        if: matrix.dsh == '0.2.0-rc.2'
         run: |
           set -e
           PORT=$(grep '^HTTP_PORT=' .env | cut -d= -f2- || echo 80)
@@ -100,7 +109,10 @@ jobs:
       - name: Compose logs (on failure)
         if: failure()
         run: |
-          docker compose -f docker-compose.yml -f examples/demos/compose.demos.yml logs --tail=200
+          docker compose logs --tail=200
+          if [ "${{ matrix.dsh }}" = "0.2.0-rc.2" ]; then
+            docker compose -f docker-compose.yml -f examples/demos/compose.demos.yml logs --tail=200
+          fi
       - name: Tear down
         if: always()
         run: docker compose down -v --remove-orphans

@@ -18,6 +18,19 @@ minimal RFC 6455 client); Node >= 20.
 SMOKE_BASE=http://127.0.0.1:8090 SMOKE_KEY=<api-key> node conformance/conformance.mjs
 ```
 
+The kit itself is DSH-version-agnostic; the host line is chosen when the
+standalone stack is built. To run the same assertions against a specific DSH
+corridor, bake that version into the node image first:
+
+```bash
+DSH_VERSION=0.2.2-rc.5 bash docker/gen-env.sh   # writes .env with that version
+docker compose up -d --build                     # image tag + profile = that DSH line
+SMOKE_BASE=http://127.0.0.1:8090 SMOKE_KEY=<api-key> node conformance/conformance.mjs
+```
+
+Verified corridors (`DSH_VERSION` with a committed `docker/profile-lock` entry):
+`0.2.0-rc.2` (default), `0.2.1-rc.5`, `0.2.2-rc.5`.
+
 | Knob | Meaning |
 | --- | --- |
 | `SMOKE_BASE` / `--base` | front door or facade base URL (defaults from the repo `.env`, like the other probes) |
@@ -52,7 +65,12 @@ message exists (upstream design), and the manager never lists before prompting.
 ## CI
 
 - This repo: the `docker` job runs the kit against the live gateway stack
-  (wiring mode).
+  (wiring mode) as a matrix over every verified corridor —
+  `DSH_VERSION ∈ {0.2.0-rc.2, 0.2.1-rc.5, 0.2.2-rc.5}`. Each row bakes its
+  `DSH_VERSION` into the node image (`docker/Dockerfile`) from the committed
+  `docker/profile-lock/<DSH_VERSION>.package-lock.json`, boots the compose
+  stack, and runs the kit — the same contract assertions against three host
+  lines. The 0.2.0 row keeps the existing default path intact.
 - pi-api-facade: its `demos-stack` job clones this repo (pinned by commit) and
   runs the kit against the Pi facade with `RUN_PROMPT=1` (fake engine — free).
 
